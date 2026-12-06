@@ -1,0 +1,22 @@
+[package]
+name = "yakiniku-infer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "yakiniku"
+path = "src/main.rs"
+
+[dependencies]
+burn = { workspace = true }
+yakiniku-core = { path = "../yakiniku-core" }
+yakiniku-data = { path = "../yakiniku-data" }
+yakiniku-models = { path = "../yakiniku-models" }
+yakiniku-optim = { path = "../yakiniku-optim" }
+yakiniku-tokenizer = { path = "../yakiniku-tokenizer" }
+yakiniku-train = { path = "../yakiniku-train" }
+clap = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,21 @@
+[package]
+name = "yakiniku-train"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+burn = { workspace = true }
+safetensors = { workspace = true }
+yakiniku-core = { path = "../yakiniku-core" }
+yakiniku-data = { path = "../yakiniku-data" }
+yakiniku-models = { path = "../yakiniku-models" }
+yakiniku-optim = { path = "../yakiniku-optim" }
+yakiniku-tokenizer = { path = "../yakiniku-tokenizer" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+bytemuck = { workspace = true }
+anyhow = { workspace = true }

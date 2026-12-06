@@ -1,0 +1,16 @@
+[package]
+name = "yakiniku-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+burn = { workspace = true }
+
+[dev-dependencies]
+yakiniku-core = { path = "../yakiniku-core" }
+yakiniku-data = { path = "../yakiniku-data" }
+yakiniku-models = { path = "../yakiniku-models" }
+yakiniku-optim = { path = "../yakiniku-optim" }
+yakiniku-tokenizer = { path = "../yakiniku-tokenizer" }
+yakiniku-train = { path = "../yakiniku-train" }

@@ -1,0 +1,17 @@
+/target
+**/*.rs.bk
+*.ybin
+*.safetensors
+*.ckpt
+*.tmp
+.env
+.env.*
+credentials*.json
+token*.json
+*.pem
+*.key
+__pycache__/
+*.pyc
+.venv/
+checkpoints/
+data/
