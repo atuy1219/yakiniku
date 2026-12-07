@@ -28,14 +28,10 @@ pub mod cube_kernels {
     use burn_cubecl::cubecl;
     use burn_cubecl::cubecl::prelude::*;
 
-    #[cube(launch_unchecked)]
-    pub fn swiglu_kernel<F: Float>(gate: &Array<F>, up: &Array<F>, out: &mut Array<F>) {
-        let idx = ABSOLUTE_POS;
-        if idx < out.len() {
-            let g = gate[idx];
-            let sig = F::new(1.0) / (F::new(1.0) + F::exp(-g));
-            out[idx] = g * sig * up[idx];
-        }
+    #[cube]
+    pub fn swiglu_elem<F: Float>(g: F, u: F) -> F {
+        let sig = F::new(1.0) / (F::new(1.0) + F::exp(-g));
+        g * sig * u
     }
 }
 
