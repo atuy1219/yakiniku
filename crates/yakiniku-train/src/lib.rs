@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use burn::module::{Module, ModuleMapper, ModuleVisitor, Param};
+use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::Device;
 
@@ -158,6 +159,13 @@ impl CheckpointManager {
         model_cfg: &ModelConfig,
         tokenizer: &ByteBpeTokenizer,
     ) -> Result<PathBuf> {
+        if !state.last_loss.is_finite() {
+            bail!(
+                "refusing to save checkpoint at step {} with non-finite loss ({})",
+                state.step,
+                state.last_loss
+            );
+        }
         fs::create_dir_all(&self.root_dir)?;
         let dir_name = format!("ckpt_step_{:08}", state.step);
         let tmp_dir = self.root_dir.join(format!("{dir_name}.tmp"));
@@ -331,7 +339,13 @@ pub fn train_baseline_steps(
         resumed_from = state.step;
     }
 
-    let mut optim = AdamWConfig::new().with_weight_decay(0.1).init();
+    let mut optim = AdamWConfig::new()
+        .with_beta_1(0.9)
+        .with_beta_2(0.95)
+        .with_epsilon(1e-4)
+        .with_weight_decay(0.1)
+        .with_grad_clipping(Some(GradientClippingConfig::Norm(1.0)))
+        .init();
     let remaining = total_steps.saturating_sub(state.step);
     let loader = AsyncPrefetchLoader::spawn(
         ybin_path,
@@ -359,6 +373,14 @@ pub fn train_baseline_steps(
             .convert::<f32>()
             .as_slice::<f32>()
             .unwrap()[0];
+        if !loss_val.is_finite() {
+            bail!(
+                "non-finite loss detected at step {} (lr={:.6}, loss={}); aborting before optimizer step to preserve last valid checkpoint",
+                state.step + 1,
+                lr,
+                loss_val
+            );
+        }
         if first {
             initial_loss = loss_val;
             first = false;

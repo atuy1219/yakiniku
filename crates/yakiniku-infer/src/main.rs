@@ -73,6 +73,8 @@ enum Commands {
         steps: usize,
         #[arg(long, default_value_t = 25)]
         save_every: usize,
+        #[arg(long, default_value_t = 1.5e-4)]
+        peak_lr: f64,
     },
     /// 指定モデルの学習ステップ速度 (tokens/sec) と Loss 推移を計測する
     BenchTrain {
@@ -253,6 +255,7 @@ fn main() -> Result<()> {
             seq_len,
             steps,
             save_every,
+            peak_lr,
         } => {
             let tok = match tokenizer {
                 Some(path) => ByteBpeTokenizer::load_json(path)?,
@@ -267,7 +270,11 @@ fn main() -> Result<()> {
             if tok.vocab_size > cfg.vocab_size {
                 cfg.vocab_size = tok.vocab_size;
             }
-            let sched = WsdSchedulerConfig::default_0_1b();
+            let sched = WsdSchedulerConfig::for_total_steps(steps, peak_lr);
+            eprintln!(
+                "[train] model={} steps={} peak_lr={:.2e} warmup={} stable={} decay={}",
+                model, steps, sched.peak_lr, sched.warmup_steps, sched.stable_steps, sched.decay_steps
+            );
             let t0 = Instant::now();
             let summary = train_baseline_steps(
                 &cfg,

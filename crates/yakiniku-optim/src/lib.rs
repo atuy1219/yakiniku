@@ -26,6 +26,20 @@ impl WsdSchedulerConfig {
         }
     }
 
+    /// 総ステップ数に合わせて 10% Warmup / 75% Stable / 15% Cosine Decay を自動構成する。
+    pub fn for_total_steps(total_steps: usize, peak_lr: f64) -> Self {
+        let warmup_steps = (total_steps / 10).max(1);
+        let decay_steps = ((total_steps * 15) / 100).max(1);
+        let stable_steps = total_steps.saturating_sub(warmup_steps + decay_steps);
+        Self {
+            peak_lr,
+            min_lr: peak_lr * 0.1,
+            warmup_steps,
+            stable_steps,
+            decay_steps,
+        }
+    }
+
     pub fn lr_at(&self, step: usize) -> f64 {
         if self.warmup_steps > 0 && step < self.warmup_steps {
             return self.peak_lr * ((step + 1) as f64 / self.warmup_steps as f64);
