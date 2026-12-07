@@ -73,7 +73,8 @@ def main() -> int:
         f"({written_bytes / (1024 * 1024):.2f} MiB) -> {args.out_txt}",
         flush=True,
     )
-    return 0
+    sys.stdout.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":

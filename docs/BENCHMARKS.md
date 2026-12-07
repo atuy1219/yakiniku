@@ -125,3 +125,19 @@ Phase 4 以降のすべてのモデル比較は、以下の 3 軸のうち該当
   - `Yakiniku-0.1B-Base`: **`1,502.1 tokens/sec`**（3.409s, Loss `549.7047` -> `68.8653`）
   - `Yakiniku-0.1B-PHOTON`: **`1,574.3 tokens/sec`**（3.252s, Base 比 +4.8%, Total Loss `584.5770` -> `163.4676`, Recursive Loss `0.7912`）
 - **ビルド最適化知見**: `Cargo.toml` の `[profile.release]` を `lto = false`, `codegen-units = 16` に変更し、Colab 2 vCPU 環境でのビルド時間を大幅短縮。次は `burn/fusion` + Mixed Precision (FP16/BF16) + L4/A100 での速度比較を実施予定。
+
+---
+
+## 7. 実測ログ（FineWeb2-Edu Japanese 実データ学習・再開検証・0.5B CUDA・GGUF 変換: 2026-12-07）
+
+- **FineWeb2-Edu Japanese (`sample_10BT`) 前処理 & 独自日本語 Byte-BPE**:
+  - 取得テキスト: 8.1 MiB -> `fineweb2_ja.ybin` (5.9 MiB, **`3,045,015` トークン**)
+  - 日本語トークン化効率 (`vocab=1,024`, 検証用): `chars_per_token = 1.041`, `bytes_per_token = 2.976` (8.60s)
+- **`Yakiniku-0.1B-Base` (95,380,864 params) FineWeb2-Edu Japanese 実データ学習 & 破損チェックポイント自動再開（Tesla T4 CUDA）**:
+  - Run 1 (Step 0 -> 10, `batch=4, seq=256`, 5 ステップ毎保存): Loss `539.56` -> `534.62` (29.25s)
+  - 強制中断・破損シミュレーション: `ckpt_step_00000010/model.safetensors` を意図的に破損
+  - Run 2 (自動検出・自動再開): SHA-256 検証により破損世代をスキップし **`resumed_from_step = 5`** から自動再開 -> Step 15 完走 (`15,360` 累積トークン, Loss `539.42` -> `529.57`, 34.27s)
+  - CUDA 推論生成 (`generate`) & GGUF v3 エクスポート (`export_gguf.py`): `yakiniku-0.1b-step15-f16.gguf` (**182.00 MiB, 200 tensors**, 1.2s) 正常出力
+- **`Yakiniku-0.5B-Base` (491,591,168 params, 288 tensors) Tesla T4 CUDA 実測**:
+  - 実テンソルパラメータ算出: **`491,591,168`** (設計値と 0 誤差一致, 0.62s)
+  - 学習ステップ動作 (`batch=1, seq=128`, FP32): **`240.3 tokens/sec`** (Loss `966.89` -> `100.74`, 1.065s, OOM なし)
