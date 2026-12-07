@@ -1,5 +1,6 @@
-//! Yakiniku 統合 CLI: パラメータ厳密算出・学習・CUDA/CPU ベンチマーク・チェックポイント再開。
+//! Yakiniku 統合 CLI: パラメータ厳密算出・データ前処理・学習・CUDA/CPU ベンチマーク・推論生成。
 
+use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -9,10 +10,12 @@ use burn::prelude::Device;
 use burn::tensor::{Int, Tensor};
 use clap::{Parser, Subcommand};
 use yakiniku_core::{ArchitectureKind, ModelConfig, count_module_parameters};
+use yakiniku_data::write_ybin;
+use yakiniku_infer::generate_greedy;
 use yakiniku_models::{BaselineTransformer, PhotonModel};
 use yakiniku_optim::WsdSchedulerConfig;
-use yakiniku_tokenizer::ByteBpeTokenizer;
-use yakiniku_train::train_baseline_steps;
+use yakiniku_tokenizer::{ByteBpeTokenizer, SPECIAL_EOS};
+use yakiniku_train::{CheckpointManager, load_module_safetensors, train_baseline_steps};
 
 #[derive(Parser)]
 #[command(name = "yakiniku", about = "Yakiniku Japanese Small LLM (Rust + Burn + CubeCL)")]
@@ -29,40 +32,68 @@ struct Cli {
 enum Commands {
     /// 実テンソルからモデルパラメータ数を厳密算出する
     InspectParams {
+        /// "base" (0.1B), "photon" (0.1B), "base-0.5b" (0.5B)
         #[arg(long, default_value = "base")]
         model: String,
     },
+    /// テキストコーパスから独自日本語 Byte-BPE トークナイザーを学習し .ybin を生成する
+    PrepareData {
+        #[arg(long)]
+        input_txt: PathBuf,
+        #[arg(long)]
+        out_ybin: PathBuf,
+        #[arg(long)]
+        out_tokenizer: PathBuf,
+        #[arg(long, default_value_t = 4096)]
+        vocab_size: usize,
+        /// トークナイザー学習に使用する先頭サンプル文字数（高速化用）
+        #[arg(long, default_value_t = 200_000)]
+        train_chars: usize,
+    },
     /// BaselineTransformer の学習を実行する（原子的チェックポイント・自動再開対応）
     Train {
+        /// "tiny", "base" (0.1B), "base-0.5b" (0.5B)
+        #[arg(long, default_value = "base")]
+        model: String,
         #[arg(long)]
         ybin: PathBuf,
         #[arg(long)]
+        tokenizer: Option<PathBuf>,
+        #[arg(long)]
         ckpt_dir: PathBuf,
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, default_value_t = 4)]
         batch_size: usize,
-        #[arg(long, default_value_t = 32)]
+        #[arg(long, default_value_t = 256)]
         seq_len: usize,
-        #[arg(long, default_value_t = 20)]
+        #[arg(long, default_value_t = 50)]
         steps: usize,
-        #[arg(long, default_value_t = 10)]
+        #[arg(long, default_value_t = 25)]
         save_every: usize,
-        #[arg(long, default_value_t = true)]
-        tiny: bool,
     },
     /// 指定モデルの学習ステップ速度 (tokens/sec) と Loss 推移を計測する
     BenchTrain {
+        /// "base" (0.1B), "photon" (0.1B), "base-0.5b" (0.5B)
         #[arg(long, default_value = "base")]
         model: String,
         #[arg(long, default_value_t = 4)]
         batch_size: usize,
         #[arg(long, default_value_t = 256)]
         seq_len: usize,
-        #[arg(long, default_value_t = 10)]
+        #[arg(long, default_value_t = 5)]
         steps: usize,
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, default_value_t = 1)]
         warmup: usize,
         #[arg(long, default_value_t = false)]
         tiny: bool,
+    },
+    /// チェックポイントから最新モデルを読み込みテキスト生成する
+    Generate {
+        #[arg(long)]
+        ckpt_dir: PathBuf,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long, default_value_t = 48)]
+        max_tokens: usize,
     },
 }
 
@@ -124,6 +155,17 @@ fn main() -> Result<()> {
                         t0.elapsed().as_secs_f64()
                     );
                 }
+                "base-0.5b" => {
+                    let cfg = ModelConfig::yakiniku_0_5b_base();
+                    let m = BaselineTransformer::new(&cfg, &dev);
+                    let s = count_module_parameters(&m);
+                    println!(
+                        "Yakiniku-0.5B-Base: unique_params={} unique_tensors={} ({:.2}s)",
+                        s.unique_params,
+                        s.unique_tensors,
+                        t0.elapsed().as_secs_f64()
+                    );
+                }
                 "photon" => {
                     let cfg = ModelConfig::yakiniku_0_1b_photon();
                     let m = PhotonModel::new(&cfg, &dev);
@@ -135,25 +177,75 @@ fn main() -> Result<()> {
                         t0.elapsed().as_secs_f64()
                     );
                 }
-                other => anyhow::bail!("unknown model: {other} (use 'base' or 'photon')"),
+                other => anyhow::bail!("unknown model: {other} (use 'base', 'base-0.5b', or 'photon')"),
             }
         }
+        Commands::PrepareData {
+            input_txt,
+            out_ybin,
+            out_tokenizer,
+            vocab_size,
+            train_chars,
+        } => {
+            let t0 = Instant::now();
+            let text = fs::read_to_string(&input_txt)?;
+            let sample: String = text.chars().take(train_chars).collect();
+            let docs: Vec<&str> = sample.split("<|eos|>").filter(|s| !s.trim().is_empty()).collect();
+            let tok = ByteBpeTokenizer::train(&docs, vocab_size);
+            if let Some(parent) = out_tokenizer.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            tok.save_json(&out_tokenizer)?;
+
+            let mut all_ids: Vec<u16> = Vec::new();
+            for doc in text.split("<|eos|>") {
+                let d = doc.trim();
+                if d.is_empty() {
+                    continue;
+                }
+                for id in tok.encode(d, false, true) {
+                    all_ids.push(u16::try_from(id).expect("token id fits in u16"));
+                }
+            }
+            if let Some(parent) = out_ybin.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            write_ybin(&out_ybin, &all_ids)?;
+            let stats = tok.measure_efficiency(&docs[..docs.len().min(50)]);
+            println!(
+                "{{\"vocab_size\":{},\"total_tokens\":{},\"chars_per_token\":{:.3},\"bytes_per_token\":{:.3},\"elapsed_sec\":{:.2}}}",
+                tok.vocab_size,
+                all_ids.len(),
+                stats.chars_per_token,
+                stats.bytes_per_token,
+                t0.elapsed().as_secs_f64()
+            );
+        }
         Commands::Train {
+            model,
             ybin,
+            tokenizer,
             ckpt_dir,
             batch_size,
             seq_len,
             steps,
             save_every,
-            tiny,
         } => {
-            let cfg = if tiny {
-                ModelConfig::tiny_test(ArchitectureKind::BaselineTransformer)
-            } else {
-                ModelConfig::yakiniku_0_1b_base()
+            let tok = match tokenizer {
+                Some(path) => ByteBpeTokenizer::load_json(path)?,
+                None => ByteBpeTokenizer::byte_only(),
             };
+            let mut cfg = match model.as_str() {
+                "tiny" => ModelConfig::tiny_test(ArchitectureKind::BaselineTransformer),
+                "base" => ModelConfig::yakiniku_0_1b_base(),
+                "base-0.5b" => ModelConfig::yakiniku_0_5b_base(),
+                other => anyhow::bail!("unknown model: {other}"),
+            };
+            if tok.vocab_size > cfg.vocab_size {
+                cfg.vocab_size = tok.vocab_size;
+            }
             let sched = WsdSchedulerConfig::default_0_1b();
-            let tok = ByteBpeTokenizer::byte_only();
+            let t0 = Instant::now();
             let summary = train_baseline_steps(
                 &cfg,
                 &sched,
@@ -166,7 +258,12 @@ fn main() -> Result<()> {
                 save_every,
                 &dev.autodiff(),
             )?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
+            let elapsed = t0.elapsed().as_secs_f64();
+            println!(
+                "{{\"summary\":{},\"elapsed_sec\":{:.2}}}",
+                serde_json::to_string(&summary)?,
+                elapsed
+            );
         }
         Commands::BenchTrain {
             model,
@@ -188,9 +285,11 @@ fn main() -> Result<()> {
             let mut optim = AdamWConfig::new().with_weight_decay(0.1).init();
 
             match model.as_str() {
-                "base" => {
+                "base" | "base-0.5b" => {
                     let cfg = if tiny {
                         ModelConfig::tiny_test(ArchitectureKind::BaselineTransformer)
+                    } else if model == "base-0.5b" {
+                        ModelConfig::yakiniku_0_5b_base()
                     } else {
                         ModelConfig::yakiniku_0_1b_base()
                     };
@@ -226,8 +325,8 @@ fn main() -> Result<()> {
                     let elapsed = t_start.elapsed().as_secs_f64();
                     let tok_per_sec = (tokens_per_step * steps) as f64 / elapsed.max(1e-9);
                     println!(
-                        "{{\"model\":\"base\",\"device\":\"{}\",\"params\":{},\"batch_size\":{},\"seq_len\":{},\"steps\":{},\"elapsed_sec\":{:.3},\"tokens_per_sec\":{:.1},\"first_loss\":{:.4},\"last_loss\":{:.4}}}",
-                        cli.device, params, batch_size, seq_len, steps, elapsed, tok_per_sec, first_loss, last_loss
+                        "{{\"model\":\"{}\",\"device\":\"{}\",\"params\":{},\"batch_size\":{},\"seq_len\":{},\"steps\":{},\"elapsed_sec\":{:.3},\"tokens_per_sec\":{:.1},\"first_loss\":{:.4},\"last_loss\":{:.4}}}",
+                        model, cli.device, params, batch_size, seq_len, steps, elapsed, tok_per_sec, first_loss, last_loss
                     );
                 }
                 "photon" => {
@@ -282,8 +381,35 @@ fn main() -> Result<()> {
                         cli.device, params, batch_size, seq_len, steps, elapsed, tok_per_sec, first_loss, last_loss, last_rec
                     );
                 }
-                other => anyhow::bail!("unknown model: {other} (use 'base' or 'photon')"),
+                other => anyhow::bail!("unknown model: {other}"),
             }
+        }
+        Commands::Generate {
+            ckpt_dir,
+            prompt,
+            max_tokens,
+        } => {
+            let mgr = CheckpointManager::new(&ckpt_dir, 3);
+            let latest = mgr
+                .find_latest_valid()?
+                .ok_or_else(|| anyhow::anyhow!("no valid checkpoint found in {}", ckpt_dir.display()))?;
+            let cfg_raw = fs::read_to_string(latest.join("config.toml"))?;
+            let cfg: ModelConfig = toml::from_str(&cfg_raw)?;
+            let tok = ByteBpeTokenizer::load_json(latest.join("tokenizer.json"))?;
+            let mut model = BaselineTransformer::new(&cfg, &dev);
+            model = load_module_safetensors(model, latest.join("model.safetensors"))?;
+
+            let prompt_ids: Vec<i32> = tok
+                .encode(&prompt, true, false)
+                .into_iter()
+                .map(|x| x as i32)
+                .collect();
+            let gen_ids: Vec<u32> =
+                generate_greedy(&model, &prompt_ids, max_tokens, SPECIAL_EOS as i32, &dev)
+                    .into_iter()
+                    .map(|x| x as u32)
+                    .collect();
+            println!("{}", tok.decode(&gen_ids));
         }
     }
     Ok(())

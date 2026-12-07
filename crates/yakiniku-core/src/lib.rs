@@ -106,6 +106,17 @@ impl ModelConfig {
         }
     }
 
+    /// 設計書 `DESIGN.md` に基づく `Yakiniku-0.5B-Base`（491,591,168 パラメータ）
+    pub fn yakiniku_0_5b_base() -> Self {
+        let mut cfg = Self::yakiniku_0_1b_base();
+        cfg.d_model = 1_280;
+        cfg.n_layers = 26;
+        cfg.n_heads = 20;
+        cfg.n_kv_heads = 4;
+        cfg.d_ff = 3_584;
+        cfg
+    }
+
     /// 設計書 `DESIGN.md` に基づく `Yakiniku-0.1B-PHOTON`（95,381,248 パラメータ）
     pub fn yakiniku_0_1b_photon() -> Self {
         let mut cfg = Self::yakiniku_0_1b_base();
@@ -263,6 +274,7 @@ mod tests {
     fn test_config_validation() {
         assert!(ModelConfig::yakiniku_0_1b_base().validate().is_ok());
         assert!(ModelConfig::yakiniku_0_1b_photon().validate().is_ok());
+        assert!(ModelConfig::yakiniku_0_5b_base().validate().is_ok());
     }
 
     #[test]
