@@ -25,6 +25,7 @@ pub fn rms_norm_with_weight<const D: usize>(
 #[cfg(feature = "cubecl")]
 pub mod cube_kernels {
     //! CubeCL `#[cube]` カーネル定義（`--features cubecl` / `--features cuda` 時に有効化）。
+    use burn_cubecl::cubecl;
     use burn_cubecl::cubecl::prelude::*;
 
     #[cube(launch_unchecked)]
