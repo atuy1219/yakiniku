@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+cuda = ["burn/cuda", "yakiniku-kernels/cubecl"]
+vulkan = ["burn/vulkan", "yakiniku-kernels/cubecl"]
+
 [[bin]]
 name = "yakiniku"
 path = "src/main.rs"
@@ -12,6 +17,7 @@ path = "src/main.rs"
 burn = { workspace = true }
 yakiniku-core = { path = "../yakiniku-core" }
 yakiniku-data = { path = "../yakiniku-data" }
+yakiniku-kernels = { path = "../yakiniku-kernels" }
 yakiniku-models = { path = "../yakiniku-models" }
 yakiniku-optim = { path = "../yakiniku-optim" }
 yakiniku-tokenizer = { path = "../yakiniku-tokenizer" }
