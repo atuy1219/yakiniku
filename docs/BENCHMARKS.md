@@ -66,7 +66,7 @@ Phase 4 以降のすべてのモデル比較は、以下の 3 軸のうち該当
 
 | GPU | 精度 | Batch / Seq | 学習 tok/s | VRAM (GiB) | 実測 CU/h | Tokens / CU | 備考 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| T4 (16GB) | FP16 | TBD | TBD | TBD | TBD | TBD | TBD |
+| T4 (15.4GB, CUDA 13.0) | FP32 (未融合) | 4 / 256 | **1,502.1** (Base) / **1,574.3** (PHOTON) | <15.4 | TBD | TBD | Phase 3 初回 CUDA 動作確認完了 |
 | L4 (24GB) | BF16 | TBD | TBD | TBD | TBD | TBD | TBD |
 | A100 (40GB) | BF16 | TBD | TBD | TBD | TBD | TBD | TBD |
 
@@ -112,3 +112,16 @@ Phase 4 以降のすべてのモデル比較は、以下の 3 軸のうち該当
   - 原子的チェックポイント保存・破損世代自動スキップ・自動再開: PASS
   - WSD Scheduler / Muon Newton-Schulz 特異値収束: PASS
   - 日本語 Byte-BPE ロスレス往復・圧縮率・`.ybin` mmap + 非同期プリフェッチ・INT8/INT4 量子化: PASS
+
+---
+
+## 6. 実測ログ（Phase 3 Colab Tesla T4 CUDA 検証: 2026-12-07）
+
+- **接続環境**: Google Colab Pro (`SUBSCRIPTION_TIER_PRO`), Tesla T4 (15,360 MiB VRAM, Driver 580.82.07, CUDA 13.0), Rust `1.100.1`, `burn 0.22.1` + `cubecl-cuda 0.11.4`
+- **実テンソルパラメータ算出（CUDA 上）**:
+  - `Yakiniku-0.1B-Base`: `95,380,864` (200 tensors, 0.86s)
+  - `Yakiniku-0.1B-PHOTON`: `95,381,248` (187 tensors, 0.75s)
+- **学習スループット実測（FP32・`fusion` 未使用の初期ベースライン、`batch_size=4, seq_len=256`, warmup=1, steps=5）**:
+  - `Yakiniku-0.1B-Base`: **`1,502.1 tokens/sec`**（3.409s, Loss `549.7047` -> `68.8653`）
+  - `Yakiniku-0.1B-PHOTON`: **`1,574.3 tokens/sec`**（3.252s, Base 比 +4.8%, Total Loss `584.5770` -> `163.4676`, Recursive Loss `0.7912`）
+- **ビルド最適化知見**: `Cargo.toml` の `[profile.release]` を `lto = false`, `codegen-units = 16` に変更し、Colab 2 vCPU 環境でのビルド時間を大幅短縮。次は `burn/fusion` + Mixed Precision (FP16/BF16) + L4/A100 での速度比較を実施予定。
