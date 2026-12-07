@@ -6,7 +6,8 @@ license.workspace = true
 
 [features]
 default = []
-cuda = ["burn/cuda", "yakiniku-kernels/cubecl"]
+cuda = ["burn/cuda", "burn/fusion", "yakiniku-kernels/cubecl"]
+fusion = ["burn/fusion"]
 vulkan = ["burn/vulkan", "yakiniku-kernels/cubecl"]
 
 [[bin]]

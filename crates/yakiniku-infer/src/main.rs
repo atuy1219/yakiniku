@@ -7,7 +7,7 @@ use std::time::Instant;
 use anyhow::Result;
 use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::Device;
-use burn::tensor::{Int, Tensor};
+use burn::tensor::{FloatDType, Int, Tensor};
 use clap::{Parser, Subcommand};
 use yakiniku_core::{ArchitectureKind, ModelConfig, count_module_parameters};
 use yakiniku_data::write_ybin;
@@ -23,6 +23,10 @@ struct Cli {
     /// 実行デバイス ("auto", "cpu", "cuda", "vulkan")
     #[arg(long, default_value = "auto", global = true)]
     device: String,
+
+    /// 演算精度 ("auto", "bf16", "f16", "f32")
+    #[arg(long, default_value = "auto", global = true)]
+    dtype: String,
 
     #[command(subcommand)]
     command: Commands,
@@ -138,7 +142,26 @@ fn select_device(name: &str) -> Result<Device> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let dev = select_device(&cli.device)?;
+    let mut dev = select_device(&cli.device)?;
+    let chosen_dtype = match cli.dtype.as_str() {
+        "bf16" => FloatDType::BF16,
+        "f16" => FloatDType::F16,
+        "f32" => FloatDType::F32,
+        "auto" => {
+            if dev.supports_dtype(FloatDType::BF16) {
+                FloatDType::BF16
+            } else if dev.supports_dtype(FloatDType::F16) {
+                FloatDType::F16
+            } else {
+                FloatDType::F32
+            }
+        }
+        other => anyhow::bail!("unknown dtype: {other}"),
+    };
+    if chosen_dtype != FloatDType::F32 {
+        dev.configure(chosen_dtype)
+            .map_err(|e| anyhow::anyhow!("failed to configure dtype {:?}: {:?}", chosen_dtype, e))?;
+    }
 
     match cli.command {
         Commands::InspectParams { model } => {

@@ -192,7 +192,7 @@ impl GqaAttention {
 
         if t > 1 || offset == 0 {
             let mask = causal_mask(t, kv_len, offset, &scores.device());
-            scores = scores.mask_fill(mask, -1.0e9);
+            scores = scores.mask_fill(mask, -1.0e4);
         }
 
         let probs = activation::softmax(scores, 3);

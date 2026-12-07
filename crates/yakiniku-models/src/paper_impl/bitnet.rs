@@ -129,7 +129,7 @@ impl BitNetBlock {
         let scale = (self.d_head as f32).sqrt().recip();
         let mut scores = q.matmul(k_rep.swap_dims(2, 3)) * scale;
         let mask = causal_mask(t, t, 0, &scores.device());
-        scores = scores.mask_fill(mask, -1.0e9);
+        scores = scores.mask_fill(mask, -1.0e4);
         let ctx = activation::softmax(scores, 3)
             .matmul(v_rep)
             .swap_dims(1, 2)

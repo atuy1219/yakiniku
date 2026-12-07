@@ -370,6 +370,9 @@ pub fn train_baseline_steps(
 
         state.step += 1;
         state.cumulative_tokens += batch.batch_size * batch.seq_len;
+        if state.step == 1 || state.step % 50 == 0 || state.step == total_steps {
+            eprintln!("[train] step={}/{} tokens={} lr={:.6} loss={:.4}", state.step, total_steps, state.cumulative_tokens, lr, loss_val);
+        }
         state.last_loss = loss_val;
         state.data_cursor = batch.next_cursor;
 
