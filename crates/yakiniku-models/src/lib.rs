@@ -12,3 +12,4 @@ pub use paper_impl::bitnet::BitNetModel;
 pub use paper_impl::deltanet2::GatedDeltaNet2Model;
 pub use paper_impl::mor::MixtureOfRecursionsModel;
 pub use paper_impl::photon::{PhotonModel, PhotonOutput, PhotonRecGenState};
+pub use paper_impl::mamba3::Mamba3Model;

@@ -5,3 +5,4 @@ pub mod bitnet;
 pub mod deltanet2;
 pub mod mor;
 pub mod photon;
+pub mod mamba3;

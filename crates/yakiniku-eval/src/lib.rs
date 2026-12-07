@@ -45,7 +45,7 @@ mod tests {
     use yakiniku_data::write_ybin;
     use yakiniku_models::{
         BaselineTransformer, BitNetModel, GatedDeltaNet2Model, MixtureOfRecursionsModel,
-        PhotonModel,
+        Mamba3Model, PhotonModel,
     };
     use yakiniku_optim::WsdSchedulerConfig;
     use yakiniku_tokenizer::ByteBpeTokenizer;
@@ -254,5 +254,23 @@ mod tests {
         assert_eq!(run2.steps_completed, 5);
 
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    /// 7. Mamba-3 (複素回転状態空間 + MIMO) の因果性および数値安定性テスト。
+    #[test]
+    fn test_mamba3_causality() {
+        let dev = Device::default();
+        let cfg = ModelConfig::tiny_test(ArchitectureKind::GatedDeltaNet2);
+        let model = Mamba3Model::new(&cfg, &dev);
+        let seq_a = Tensor::<2, Int>::from_ints([[1, 2, 3, 4, 5, 6]], &dev);
+        let seq_b = Tensor::<2, Int>::from_ints([[1, 2, 3, 99, 88, 77]], &dev);
+        let la = model.forward(seq_a);
+        let lb = model.forward(seq_b);
+        assert_all_finite_3d(la.clone());
+        let diff = max_abs_diff_3d(
+            la.slice([0..1, 0..3, 0..cfg.vocab_size]),
+            lb.slice([0..1, 0..3, 0..cfg.vocab_size]),
+        );
+        assert!(diff < 1e-5, "Mamba-3 causality violated: {diff}");
     }
 }
