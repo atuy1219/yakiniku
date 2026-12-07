@@ -1,7 +1,7 @@
 //! 全モデル共通のプリミティブ（RoPE, GQA Causal Attention, SwiGLU FFN, RMSNorm, Cross-Entropy）。
 
 use burn::module::{Module, Param};
-use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
+use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::Device;
 use burn::tensor::{Bool, Int, Tensor, activation};
 use yakiniku_kernels::{fused_swiglu, rms_norm_with_weight};
@@ -80,10 +80,31 @@ pub struct SwiGluFfn {
 
 impl SwiGluFfn {
     pub fn new(d_model: usize, d_ff: usize, device: &Device) -> Self {
+        Self::new_with_init(d_model, d_ff, 0.02, 0.02, device)
+    }
+
+    pub fn new_with_init(
+        d_model: usize,
+        d_ff: usize,
+        init_std: f64,
+        resid_std: f64,
+        device: &Device,
+    ) -> Self {
+        let base_init = Initializer::Normal { mean: 0.0, std: init_std };
+        let resid_init = Initializer::Normal { mean: 0.0, std: resid_std };
         Self {
-            w_gate: LinearConfig::new(d_model, d_ff).with_bias(false).init(device),
-            w_up: LinearConfig::new(d_model, d_ff).with_bias(false).init(device),
-            w_down: LinearConfig::new(d_ff, d_model).with_bias(false).init(device),
+            w_gate: LinearConfig::new(d_model, d_ff)
+                .with_bias(false)
+                .with_initializer(base_init.clone())
+                .init(device),
+            w_up: LinearConfig::new(d_model, d_ff)
+                .with_bias(false)
+                .with_initializer(base_init)
+                .init(device),
+            w_down: LinearConfig::new(d_ff, d_model)
+                .with_bias(false)
+                .with_initializer(resid_init)
+                .init(device),
         }
     }
 
@@ -120,6 +141,31 @@ impl GqaAttention {
         use_qk_norm: bool,
         device: &Device,
     ) -> Self {
+        Self::new_with_init(
+            d_model,
+            n_heads,
+            n_kv_heads,
+            rope_theta,
+            rms_norm_eps,
+            use_qk_norm,
+            0.02,
+            0.02,
+            device,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_init(
+        d_model: usize,
+        n_heads: usize,
+        n_kv_heads: usize,
+        rope_theta: f32,
+        rms_norm_eps: f64,
+        use_qk_norm: bool,
+        init_std: f64,
+        resid_std: f64,
+        device: &Device,
+    ) -> Self {
         let d_head = d_model / n_heads;
         let kv_dim = n_kv_heads * d_head;
         let (q_norm, k_norm) = if use_qk_norm {
@@ -130,11 +176,25 @@ impl GqaAttention {
         } else {
             (None, None)
         };
+        let base_init = Initializer::Normal { mean: 0.0, std: init_std };
+        let resid_init = Initializer::Normal { mean: 0.0, std: resid_std };
         Self {
-            w_q: LinearConfig::new(d_model, d_model).with_bias(false).init(device),
-            w_k: LinearConfig::new(d_model, kv_dim).with_bias(false).init(device),
-            w_v: LinearConfig::new(d_model, kv_dim).with_bias(false).init(device),
-            w_o: LinearConfig::new(d_model, d_model).with_bias(false).init(device),
+            w_q: LinearConfig::new(d_model, d_model)
+                .with_bias(false)
+                .with_initializer(base_init.clone())
+                .init(device),
+            w_k: LinearConfig::new(d_model, kv_dim)
+                .with_bias(false)
+                .with_initializer(base_init.clone())
+                .init(device),
+            w_v: LinearConfig::new(d_model, kv_dim)
+                .with_bias(false)
+                .with_initializer(base_init)
+                .init(device),
+            w_o: LinearConfig::new(d_model, d_model)
+                .with_bias(false)
+                .with_initializer(resid_init)
+                .init(device),
             q_norm,
             k_norm,
             n_heads,
@@ -225,23 +285,52 @@ impl TransformerBlock {
         use_qk_norm: bool,
         device: &Device,
     ) -> Self {
+        Self::new_with_depth(
+            d_model,
+            n_heads,
+            n_kv_heads,
+            d_ff,
+            rope_theta,
+            rms_norm_eps,
+            use_qk_norm,
+            1,
+            device,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_depth(
+        d_model: usize,
+        n_heads: usize,
+        n_kv_heads: usize,
+        d_ff: usize,
+        rope_theta: f32,
+        rms_norm_eps: f64,
+        use_qk_norm: bool,
+        n_layers: usize,
+        device: &Device,
+    ) -> Self {
+        let init_std = 0.02f64;
+        let resid_std = init_std / (2.0 * n_layers.max(1) as f64).sqrt();
         Self {
             attn_norm: RmsNormConfig::new(d_model)
                 .with_epsilon(rms_norm_eps)
                 .init(device),
-            attn: GqaAttention::new(
+            attn: GqaAttention::new_with_init(
                 d_model,
                 n_heads,
                 n_kv_heads,
                 rope_theta,
                 rms_norm_eps,
                 use_qk_norm,
+                init_std,
+                resid_std,
                 device,
             ),
             ffn_norm: RmsNormConfig::new(d_model)
                 .with_epsilon(rms_norm_eps)
                 .init(device),
-            ffn: SwiGluFfn::new(d_model, d_ff, device),
+            ffn: SwiGluFfn::new_with_init(d_model, d_ff, init_std, resid_std, device),
         }
     }
 

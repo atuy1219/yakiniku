@@ -2,7 +2,7 @@
 //! および独立トグル可能なプラグイン（Block AttnRes, Sequence Length Compression, MTP）。
 
 use burn::module::{Module, Param};
-use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig, RmsNorm, RmsNormConfig};
+use burn::nn::{Embedding, EmbeddingConfig, Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::Device;
 use burn::tensor::{Int, Tensor, activation};
 use yakiniku_core::ModelConfig;
@@ -64,11 +64,13 @@ pub struct BaselineTransformer {
 impl BaselineTransformer {
     pub fn new(cfg: &ModelConfig, device: &Device) -> Self {
         cfg.validate().expect("invalid ModelConfig");
-        let tok_emb = EmbeddingConfig::new(cfg.vocab_size, cfg.d_model).init(device);
+        let tok_emb = EmbeddingConfig::new(cfg.vocab_size, cfg.d_model)
+            .with_initializer(Initializer::Normal { mean: 0.0, std: 0.02 })
+            .init(device);
 
         let mut layers = Vec::with_capacity(cfg.n_layers);
         for _ in 0..cfg.n_layers {
-            layers.push(TransformerBlock::new(
+            layers.push(TransformerBlock::new_with_depth(
                 cfg.d_model,
                 cfg.n_heads,
                 cfg.n_kv_heads,
@@ -76,6 +78,7 @@ impl BaselineTransformer {
                 cfg.rope_theta,
                 cfg.rms_norm_eps,
                 cfg.qk_norm,
+                cfg.n_layers,
                 device,
             ));
         }
@@ -90,6 +93,7 @@ impl BaselineTransformer {
             Some(
                 LinearConfig::new(cfg.d_model, cfg.vocab_size)
                     .with_bias(false)
+                    .with_initializer(Initializer::Normal { mean: 0.0, std: 0.02 })
                     .init(device),
             )
         };
