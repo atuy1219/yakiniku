@@ -320,6 +320,36 @@ pub fn train_baseline_steps(
     save_every: usize,
     device: &Device,
 ) -> Result<TrainRunSummary> {
+    train_baseline_steps_with_init(
+        model_cfg,
+        scheduler,
+        tokenizer,
+        ybin_path,
+        ckpt_dir,
+        None,
+        batch_size,
+        seq_len,
+        total_steps,
+        save_every,
+        device,
+    )
+}
+
+/// 初期重みチェックポイント指定対応の学習ループ（継続事前学習・SFT 共通）。
+#[allow(clippy::too_many_arguments)]
+pub fn train_baseline_steps_with_init(
+    model_cfg: &ModelConfig,
+    scheduler: &WsdSchedulerConfig,
+    tokenizer: &ByteBpeTokenizer,
+    ybin_path: &Path,
+    ckpt_dir: &Path,
+    init_ckpt: Option<&Path>,
+    batch_size: usize,
+    seq_len: usize,
+    total_steps: usize,
+    save_every: usize,
+    device: &Device,
+) -> Result<TrainRunSummary> {
     let ckpt_mgr = CheckpointManager::new(ckpt_dir, 3);
     let mut model = BaselineTransformer::new(model_cfg, device);
     let mut state = TrainerState {
@@ -337,6 +367,18 @@ pub fn train_baseline_steps(
         let st_raw = fs::read_to_string(valid_dir.join("trainer_state.json"))?;
         state = serde_json::from_str(&st_raw)?;
         resumed_from = state.step;
+    } else if let Some(init_path) = init_ckpt {
+        let weights_path = if init_path.join("model.safetensors").exists() {
+            init_path.join("model.safetensors")
+        } else {
+            let init_mgr = CheckpointManager::new(init_path, 3);
+            let latest = init_mgr.find_latest_valid()?.ok_or_else(|| {
+                anyhow::anyhow!("no valid init checkpoint found in {}", init_path.display())
+            })?;
+            latest.join("model.safetensors")
+        };
+        eprintln!("[train] loading initial weights from {}", weights_path.display());
+        model = load_module_safetensors(model, weights_path)?;
     }
 
     let mut optim = AdamWConfig::new()

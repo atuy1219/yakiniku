@@ -15,7 +15,7 @@ use yakiniku_infer::generate_greedy;
 use yakiniku_models::{BaselineTransformer, PhotonModel};
 use yakiniku_optim::WsdSchedulerConfig;
 use yakiniku_tokenizer::{ByteBpeTokenizer, SPECIAL_EOS};
-use yakiniku_train::{CheckpointManager, load_module_safetensors, train_baseline_steps};
+use yakiniku_train::{CheckpointManager, load_module_safetensors, train_baseline_steps_with_init};
 
 #[derive(Parser)]
 #[command(name = "yakiniku", about = "Yakiniku Japanese Small LLM (Rust + Burn + CubeCL)")]
@@ -65,6 +65,9 @@ enum Commands {
         tokenizer: Option<PathBuf>,
         #[arg(long)]
         ckpt_dir: PathBuf,
+        /// 継続事前学習・SFT 用の初期重みチェックポイント（ckpt_dir が空のときのみ読み込み）
+        #[arg(long)]
+        init_ckpt: Option<PathBuf>,
         #[arg(long, default_value_t = 4)]
         batch_size: usize,
         #[arg(long, default_value_t = 256)]
@@ -251,6 +254,7 @@ fn main() -> Result<()> {
             ybin,
             tokenizer,
             ckpt_dir,
+            init_ckpt,
             batch_size,
             seq_len,
             steps,
@@ -276,12 +280,13 @@ fn main() -> Result<()> {
                 model, steps, sched.peak_lr, sched.warmup_steps, sched.stable_steps, sched.decay_steps
             );
             let t0 = Instant::now();
-            let summary = train_baseline_steps(
+            let summary = train_baseline_steps_with_init(
                 &cfg,
                 &sched,
                 &tok,
                 &ybin,
                 &ckpt_dir,
+                init_ckpt.as_deref(),
                 batch_size,
                 seq_len,
                 steps,

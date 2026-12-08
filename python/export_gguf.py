@@ -228,7 +228,23 @@ def map_baseline_tensors(
     return mapped
 
 
-def export_gguf(ckpt_dir: Path, out_path: Path, dtype: str = "f16", pre_tokenizer: str = "qwen2") -> None:
+YAKINIKU_CHAT_TEMPLATE = (
+    "{% for message in messages %}"
+    "{% if message['role'] == 'system' %}### システム:\n{{ message['content'] }}\n"
+    "{% elif message['role'] == 'user' %}### ユーザー:\n{{ message['content'] }}\n"
+    "{% elif message['role'] == 'assistant' %}### アシスタント:\n{{ message['content'] }}{{ eos_token }}\n"
+    "{% endif %}{% endfor %}"
+    "{% if add_generation_prompt %}### アシスタント:\n{% endif %}"
+)
+
+
+def export_gguf(
+    ckpt_dir: Path,
+    out_path: Path,
+    dtype: str = "f16",
+    pre_tokenizer: str = "qwen2",
+    chat_template: str = "none",
+) -> None:
     cfg = tomllib.loads((ckpt_dir / "config.toml").read_text(encoding="utf-8"))
     tok_json = json.loads((ckpt_dir / "tokenizer.json").read_text(encoding="utf-8"))
 
@@ -283,6 +299,8 @@ def export_gguf(ckpt_dir: Path, out_path: Path, dtype: str = "f16", pre_tokenize
         pack_kv_bool("tokenizer.ggml.add_bos_token", False),
         pack_kv_bool("tokenizer.ggml.add_eos_token", False),
     ]
+    if chat_template == "yakiniku":
+        kvs.append(pack_kv_str("tokenizer.chat_template", YAKINIKU_CHAT_TEMPLATE))
 
     tensor_infos = bytearray()
     data_offset = 0
@@ -334,8 +352,9 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--dtype", choices=["f16", "f32"], default="f16")
     parser.add_argument("--pre-tokenizer", default="qwen2", help="llama.cpp tokenizer.ggml.pre (default: qwen2)")
+    parser.add_argument("--chat-template", choices=["none", "yakiniku"], default="none", help="GGUF tokenizer.chat_template (SFT モデルは yakiniku)")
     args = parser.parse_args()
-    export_gguf(args.ckpt_dir, args.out, args.dtype, args.pre_tokenizer)
+    export_gguf(args.ckpt_dir, args.out, args.dtype, args.pre_tokenizer, args.chat_template)
     return 0
 
 

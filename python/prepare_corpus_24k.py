@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""FineWeb2-Edu Japanese から大規模日本語コーパスをストリーミング取得し、
-24,576 語彙の Byte-level BPE トークナイザー（Yakiniku ByteBpeTokenizer JSON 互換）と
+"""FineWeb2-Edu Japanese + 日本語 Wikipedia から高純度な日本語コーパスを生成し、
+24,576 語彙の Byte-level BPE トークナイザー（新規学習または既存再利用）と
 SHA-256 整合性検証付き .ybin バイナリを高速生成する補助スクリプト。
 
-一次ソース: https://huggingface.co/datasets/hotchpotch/fineweb-2-edu-japanese
+一次ソース:
+- https://huggingface.co/datasets/hotchpotch/fineweb-2-edu-japanese
+- https://huggingface.co/datasets/wikimedia/wikipedia
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import array
 import hashlib
 import json
 import os
+import random
 import re
 import struct
 import sys
@@ -20,7 +23,8 @@ import time
 from pathlib import Path
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-PHONE_RE = re.compile(r"\b0\d{1,4}-\d{1,4}-\d{3,4}\b")
+PHONE_RE = re.compile(r"(?:\b0\d{1,4}[-‐ー−\s]\d{1,4}[-‐ー−\s]\d{3,4}\b|\b0\d{9,10}\b|TEL\s*[:：]|FAX\s*[:：])", re.IGNORECASE)
+URL_RE = re.compile(r"(?:https?://\S+|ftp://\S+|\bwww\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}\S*)", re.IGNORECASE)
 
 SPECIAL_TOKENS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|unk|>"]
 SPECIAL_EOS = 2
@@ -44,17 +48,35 @@ def bytes_to_unicode() -> dict[int, str]:
     return dict(zip(bs, [chr(c) for c in cs]))
 
 
-def clean_text(text: str) -> str:
-    text = text.strip()
-    text = EMAIL_RE.sub("[EMAIL]", text)
-    text = PHONE_RE.sub("[PHONE]", text)
-    return text
+def clean_document(text: str) -> str:
+    """URL・メールアドレス・電話番号・パイプ表組み・定型フッターを含む行を丸ごと除去する。
+    プレースホルダ置換（[EMAIL]/[PHONE]等）は行わず、ノイズ行自体を除外する。
+    """
+    clean_lines: list[str] = []
+    for raw_line in text.replace("\r\n", "\n").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if EMAIL_RE.search(line) or PHONE_RE.search(line) or URL_RE.search(line):
+            continue
+        # ナビゲーション・表組み・記号羅列行を除外
+        if line.count("|") >= 2 or line.startswith("|") or line.endswith("|"):
+            continue
+        if "[EMAIL]" in line or "[PHONE]" in line:
+            continue
+        clean_lines.append(line)
+
+    cleaned = "\n".join(clean_lines).strip()
+    if len(cleaned) < 128:
+        return ""
+    # ASCII 記号過多のドキュメントを除外
+    sym_count = sum(1 for c in cleaned if c in "|[]{}<>@#*_~=`\\^")
+    if sym_count / max(len(cleaned), 1) > 0.08:
+        return ""
+    return cleaned
 
 
 def build_yakiniku_tokenizer_and_remap(hf_tok_json: dict) -> tuple[dict, dict[int, int]]:
-    """HF ByteLevel BPE JSON を Yakiniku ByteBpeTokenizer JSON 形式へロスレス変換し、
-    HF ID -> Yakiniku ID のリマップ辞書を返す。
-    """
     b2u = bytes_to_unicode()
     u2b = {v: k for k, v in b2u.items()}
 
@@ -62,10 +84,6 @@ def build_yakiniku_tokenizer_and_remap(hf_tok_json: dict) -> tuple[dict, dict[in
     hf_vocab: dict[str, int] = model["vocab"]
     raw_merges = model["merges"]
 
-    # Yakiniku ID 規約:
-    #   0..3: <|pad|>, <|bos|>, <|eos|>, <|unk|>
-    #   4..259: 単一バイト 0x00..0xFF
-    #   260..: BPE マージ順に採番
     id_to_bytes: list[list[int]] = [list(s.encode("utf-8")) for s in SPECIAL_TOKENS]
     for b in range(256):
         id_to_bytes.append([b])
@@ -108,6 +126,37 @@ def build_yakiniku_tokenizer_and_remap(hf_tok_json: dict) -> tuple[dict, dict[in
     return yk_json, hf_to_yk
 
 
+def load_hf_tokenizer_from_yakiniku(yk_tok_path: Path):
+    """既存の Yakiniku ByteBpeTokenizer JSON から高速な HF ByteLevel BPE を再構築する。"""
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+
+    yk = json.loads(yk_tok_path.read_text(encoding="utf-8"))
+    b2u = bytes_to_unicode()
+    id_to_bytes = yk["id_to_bytes"]
+    raw_merges = yk["merges"]
+
+    vocab: dict[str, int] = {}
+    id_to_str: list[str] = []
+    for idx, b_arr in enumerate(id_to_bytes):
+        if idx < len(SPECIAL_TOKENS):
+            s = SPECIAL_TOKENS[idx]
+        else:
+            s = "".join(b2u[b] for b in b_arr)
+        vocab[s] = idx
+        id_to_str.append(s)
+
+    merges: list[tuple[str, str]] = []
+    for (l_id, r_id), _merged_id in raw_merges:
+        merges.append((id_to_str[l_id], id_to_str[r_id]))
+
+    tok = Tokenizer(models.BPE(vocab=vocab, merges=merges))
+    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tok.decoder = decoders.ByteLevel()
+    # HF ID == Yakiniku ID
+    identity_map = {i: i for i in range(len(id_to_bytes))}
+    return tok, yk, identity_map
+
+
 def write_ybin(out_path: Path, token_arr: array.array) -> int:
     if sys.byteorder != "little":
         token_arr.byteswap()
@@ -124,15 +173,17 @@ def write_ybin(out_path: Path, token_arr: array.array) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Fast 24k Japanese Byte-BPE + .ybin builder")
+    parser = argparse.ArgumentParser(description="Clean 24k Japanese Byte-BPE + .ybin builder (no URL/email/phone)")
     parser.add_argument("--out-ybin", type=Path, required=True)
     parser.add_argument("--out-tokenizer", type=Path, required=True)
+    parser.add_argument("--reuse-tokenizer", type=Path, default=None, help="既存 Yakiniku tokenizer.json を再利用して .ybin をエンコード")
     parser.add_argument("--vocab-size", type=int, default=24576)
-    parser.add_argument("--target-mb", type=float, default=420.0, help="日本語テキスト目標容量 (MB, 420MB ≈ 100M+ tokens)")
-    parser.add_argument("--tokenizer-train-mb", type=float, default=40.0, help="トークナイザー学習に使う先頭容量 (MB)")
+    parser.add_argument("--target-mb", type=float, default=360.0, help="FineWeb2-Edu JA 目標容量 (MB)")
+    parser.add_argument("--wiki-mb", type=float, default=120.0, help="日本語 Wikipedia 混合容量 (MB, 0 で無効)")
+    parser.add_argument("--tokenizer-train-mb", type=float, default=40.0)
     parser.add_argument("--subset", default="sample_10BT")
     parser.add_argument("--min-score", type=float, default=2.5)
-    parser.add_argument("--input-txt", type=Path, default=None, help="既存のローカルテキストを使う場合（テスト用）")
+    parser.add_argument("--input-txt", type=Path, default=None)
     args = parser.parse_args()
 
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
@@ -140,79 +191,99 @@ def main() -> int:
     t0 = time.time()
     docs: list[str] = []
     train_docs: list[str] = []
-    written_bytes = 0
+    seen_hashes: set[bytes] = set()
     train_bytes = 0
-    target_bytes = int(args.target_mb * 1024 * 1024)
     train_limit = int(args.tokenizer_train_mb * 1024 * 1024)
+
+    def add_doc(raw_text: str) -> int:
+        nonlocal train_bytes
+        txt = clean_document(raw_text)
+        if not txt:
+            return 0
+        h = hashlib.sha256(txt.encode("utf-8")).digest()[:16]
+        if h in seen_hashes:
+            return 0
+        seen_hashes.add(h)
+        b_len = len(txt.encode("utf-8"))
+        docs.append(txt)
+        if train_bytes < train_limit:
+            train_docs.append(txt)
+            train_bytes += b_len
+        return b_len
 
     if args.input_txt is not None:
         raw_txt = args.input_txt.read_text(encoding="utf-8")
         for d in raw_txt.split("<|eos|>"):
-            d = clean_text(d)
-            if len(d) >= 16:
-                docs.append(d)
-                train_docs.append(d)
-                written_bytes += len(d.encode("utf-8"))
+            add_doc(d)
     else:
         from datasets import load_dataset
 
-        ds = load_dataset(
-            "hotchpotch/fineweb-2-edu-japanese",
-            name=args.subset,
-            split="train",
-            streaming=True,
+        # 1. FineWeb2-Edu Japanese
+        fw_bytes = 0
+        fw_target = int(args.target_mb * 1024 * 1024)
+        if fw_target > 0:
+            ds = load_dataset(
+                "hotchpotch/fineweb-2-edu-japanese",
+                name=args.subset,
+                split="train",
+                streaming=True,
+            )
+            for row in ds:
+                score = row.get("score", 3.0)
+                if score is not None and float(score) < args.min_score:
+                    continue
+                fw_bytes += add_doc(str(row.get("text", "")))
+                if fw_bytes >= fw_target:
+                    break
+            print(f"[{time.time()-t0:.1f}s] FineWeb2-Edu JA clean: {fw_bytes/(1024*1024):.1f} MiB ({len(docs):,} docs)", flush=True)
+
+        # 2. Japanese Wikipedia (factual encyclopedia knowledge)
+        wiki_bytes = 0
+        wiki_target = int(args.wiki_mb * 1024 * 1024)
+        if wiki_target > 0:
+            wiki_ds = load_dataset(
+                "wikimedia/wikipedia",
+                name="20231101.ja",
+                split="train",
+                streaming=True,
+            )
+            wiki_docs = 0
+            for row in wiki_ds:
+                added = add_doc(str(row.get("text", "")))
+                if added > 0:
+                    wiki_bytes += added
+                    wiki_docs += 1
+                if wiki_bytes >= wiki_target:
+                    break
+            print(f"[{time.time()-t0:.1f}s] Wikipedia JA clean: {wiki_bytes/(1024*1024):.1f} MiB ({wiki_docs:,} docs)", flush=True)
+
+    # Shuffle documents deterministically so FineWeb2 and Wikipedia are evenly mixed
+    rng = random.Random(42)
+    rng.shuffle(docs)
+
+    if args.reuse_tokenizer is not None:
+        tok, yk_json, hf_to_yk = load_hf_tokenizer_from_yakiniku(args.reuse_tokenizer)
+        if args.out_tokenizer.resolve() != args.reuse_tokenizer.resolve():
+            args.out_tokenizer.parent.mkdir(parents=True, exist_ok=True)
+            args.out_tokenizer.write_text(json.dumps(yk_json, ensure_ascii=False), encoding="utf-8")
+        print(f"[{time.time()-t0:.1f}s] Reused tokenizer: vocab_size={yk_json['vocab_size']}", flush=True)
+    else:
+        tok = Tokenizer(models.BPE())
+        tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+        tok.decoder = decoders.ByteLevel()
+        trainer = trainers.BpeTrainer(
+            vocab_size=args.vocab_size,
+            min_frequency=2,
+            special_tokens=SPECIAL_TOKENS,
+            initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
         )
-        seen_hashes: set[bytes] = set()
-        for row in ds:
-            score = row.get("score", 3.0)
-            if score is not None and float(score) < args.min_score:
-                continue
-            txt = clean_text(str(row.get("text", "")))
-            if len(txt) < 64:
-                continue
-            h = hashlib.sha256(txt.encode("utf-8")).digest()[:16]
-            if h in seen_hashes:
-                continue
-            seen_hashes.add(h)
-            txt = txt.replace("\r\n", "\n")
-            b_len = len(txt.encode("utf-8"))
-            docs.append(txt)
-            written_bytes += b_len
-            if train_bytes < train_limit:
-                train_docs.append(txt)
-                train_bytes += b_len
-            if written_bytes >= target_bytes:
-                break
+        tok.train_from_iterator(train_docs, trainer=trainer)
+        hf_json = json.loads(tok.to_str())
+        yk_json, hf_to_yk = build_yakiniku_tokenizer_and_remap(hf_json)
+        args.out_tokenizer.parent.mkdir(parents=True, exist_ok=True)
+        args.out_tokenizer.write_text(json.dumps(yk_json, ensure_ascii=False), encoding="utf-8")
+        print(f"[{time.time()-t0:.1f}s] Trained tokenizer: vocab_size={yk_json['vocab_size']}", flush=True)
 
-    print(
-        f"[{time.time()-t0:.1f}s] Collected {len(docs):,} docs ({written_bytes/(1024*1024):.1f} MiB; "
-        f"tokenizer sample={len(train_docs):,} docs)",
-        flush=True,
-    )
-
-    # 1. Train Byte-level BPE with HuggingFace Rust tokenizers
-    tok = Tokenizer(models.BPE())
-    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
-    tok.decoder = decoders.ByteLevel()
-    trainer = trainers.BpeTrainer(
-        vocab_size=args.vocab_size,
-        min_frequency=2,
-        special_tokens=SPECIAL_TOKENS,
-        initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
-    )
-    tok.train_from_iterator(train_docs, trainer=trainer)
-    hf_json = json.loads(tok.to_str())
-    yk_json, hf_to_yk = build_yakiniku_tokenizer_and_remap(hf_json)
-
-    args.out_tokenizer.parent.mkdir(parents=True, exist_ok=True)
-    args.out_tokenizer.write_text(json.dumps(yk_json, ensure_ascii=False), encoding="utf-8")
-    print(
-        f"[{time.time()-t0:.1f}s] Trained tokenizer: vocab_size={yk_json['vocab_size']} "
-        f"merges={len(yk_json['merges'])} -> {args.out_tokenizer}",
-        flush=True,
-    )
-
-    # 2. Fast batch encode -> .ybin (u16)
     all_ids = array.array("H")
     total_chars = 0
     total_utf8_bytes = 0
@@ -228,8 +299,6 @@ def main() -> int:
             all_ids.append(SPECIAL_EOS)
 
     n_tokens = write_ybin(args.out_ybin, all_ids)
-    cpt = total_chars / max(n_tokens, 1)
-    bpt = total_utf8_bytes / max(n_tokens, 1)
     print(
         json.dumps(
             {
@@ -237,8 +306,8 @@ def main() -> int:
                 "merges": len(yk_json["merges"]),
                 "docs": len(docs),
                 "total_tokens": n_tokens,
-                "chars_per_token": round(cpt, 3),
-                "bytes_per_token": round(bpt, 3),
+                "chars_per_token": round(total_chars / max(n_tokens, 1), 3),
+                "bytes_per_token": round(total_utf8_bytes / max(n_tokens, 1), 3),
                 "elapsed_sec": round(time.time() - t0, 2),
             },
             ensure_ascii=False,
